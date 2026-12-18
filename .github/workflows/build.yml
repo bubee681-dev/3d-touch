@@ -2,21 +2,52 @@ name: Build
 on:
   push:
     branches: [main]
+    paths: ['**.zip']
   workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Extract project zip
+        run: |
+          ZIP=$(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' | head -n 1)
+          if [ -z "$ZIP" ]; then echo "No zip found in repo"; exit 1; fi
+          echo "Using $ZIP"
+          unzip -q "$ZIP" -d _project
+          SETTINGS=$(find _project -name 'settings.gradle*' | head -n 1)
+          if [ -z "$SETTINGS" ]; then echo "No settings.gradle inside zip"; exit 1; fi
+          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - run: gradle assembleDebug --no-daemon
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon
+
       - uses: actions/upload-artifact@v4
         with:
           name: Peek3D
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" Peek3D.apk
+          gh release create "$TAG" Peek3D.apk \
+            --title "Peek3D build ${{ github.run_number }}" \
+            --notes "Automated debug build from commit ${GITHUB_SHA::7}"
